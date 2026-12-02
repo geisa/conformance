@@ -58,13 +58,10 @@ geisa-conformance-map extract-rst \
   --source ../specification \
   --pillar ADM \
   --output build/conformance-map/candidates/adm.yaml
-
-deactivate
 ```
 
 Generated files under `build/conformance-map/` are ignored by Git and should not
 be committed. Counts depend on the specification commit and tool version.
-Use a clean v0.9.0 checkout for release comparisons.
 
 Candidates include source paths, sections, approximate lines, and the checkout's
 branch, commit, and local-change status. Source spelling, lists, and admonitions
@@ -83,8 +80,8 @@ REQUIRED stays separate from MUST. Uses such as `not required`, `if required`,
 They remain visible for wording review but do not pass a requirement level to
 child lists or tables. Other REQUIRED matches also need review.
 
-ADM remains one pillar. Explicit roles, scope, and applicability are kept with
-their rows and surrounding text. The tool does not infer them from general prose.
+Explicit roles, scope, and applicability are kept with their rows and surrounding
+text. The tool does not infer them from general prose.
 
 ### Tables
 
@@ -136,34 +133,32 @@ local edits may differ from that commit. Reports show parent requirements,
 source context, table levels, exclusions, and parser messages. Search and filters
 help review the candidates. Review decisions are not saved in these reports.
 
-### Report site
+### Published reports
 
-The Pages workflow generates LEE/API reports for v0.9.0 and ADM/API/LEE reports
-for current specification main. To generate the same site locally, use clean
-checkouts of those references:
+The Pages workflow runs daily and can also be run manually. ADM,
+API, and LEE reports are generated for main and all published
+specification releases, including prereleases.
+
+Reports are generated using the current extractor against each
+specification version.
+
+To generate reports from a local specification checkout:
 
 ```sh
 python tools/conformance-map/scripts/generate-review-site.py \
   --specification latest main ../specification ADM,API,LEE \
-  --specification 0.9.0 v0.9.0 ../specification-0.9.0 LEE,API \
   --output build/conformance-map/pages \
   --candidates build/conformance-map/candidates
 ```
 
-Each `--specification` entry gives an output directory name, display ref,
-checkout path, and comma-separated pillar list. The script checks source commits,
-YAML output, and HTML files. It does not fetch, switch refs, or resolve display
-labels. Select the correct checkouts and use fresh output directories to avoid
-stale files. An eventual v1.0.0 release needs another checkout and entry.
-Local generation does not deploy the site.
+Use a clean checkout of the branch or release to be reviewed.
 
 ## Limitations
 
 This is a Docutils parser, not a full Sphinx build. Some Sphinx roles, directives,
 and substitutions remain unresolved. Parser messages are included for review.
-General includes, raw content, and network insertion are disabled. The flat-table
-adapter handles the demonstrated list/span patterns, not every extension option
-or nested table layout.
+General includes, raw content, and network insertion are disabled.
+Not all Sphinx table extensions are supported.
 
 Source lines may be approximate. CSV links use physical record start lines and
 keep the referring RST location. Constraints without keywords, ambiguous parent
@@ -184,4 +179,3 @@ pylint src/geisa_conformance_map
 ```
 
 For workflow changes, also run `actionlint` on the affected files when available.
-These checks cover the tool and its reports, not device conformance.

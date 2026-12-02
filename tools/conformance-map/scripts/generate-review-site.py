@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
-from html import escape
 from pathlib import Path
 import re
 import runpy
@@ -24,15 +23,17 @@ from geisa_conformance_map.rst_extract import (
 )
 
 
-def generate_site(specifications: list, output: Path, candidates: Path) -> None:
+def generate_site(
+    specifications: list, output: Path, candidates: Path, *, write_index: bool = True
+) -> list[dict]:
     """Generate reports from clean checkouts and check the output."""
     render = runpy.run_path(str(Path(__file__).with_name("generate-review-report.py")))[
         "render_report"
     ]
-    sections = []
+    metadata = []
     names = set()
     for name, ref, source_path, pillar_list in specifications:
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name) or name in names:
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]*", name) or name in names:
             raise ValueError(f"invalid or duplicate output name: {name!r}")
         names.add(name)
         source = Path(source_path).resolve()
@@ -41,7 +42,6 @@ def generate_site(specifications: list, output: Path, candidates: Path) -> None:
             raise ValueError(
                 f"source must be a clean checkout with a Git commit: {source}"
             )
-        links = []
         for pillar in dict.fromkeys(pillar_list.upper().split(",")):
             data = extract_candidates(source, pillar)
             path = candidates / name / f"{pillar.lower()}.yaml"
@@ -59,31 +59,28 @@ def generate_site(specifications: list, output: Path, candidates: Path) -> None:
                 persisted["candidates"]
             ):
                 raise ValueError(f"invalid report/candidate output: {report}")
-            links.append(
-                f'<li><a href="{escape(name)}/{pillar.lower()}.html">'
-                f"{pillar} review report</a></li>"
-            )
+        metadata.append(
+            {
+                "name": name,
+                "ref": ref,
+                "commit": state.commit,
+                "pillars": list(dict.fromkeys(pillar_list.upper().split(","))),
+            }
+        )
         if resolve_source_state(source) != state:
             raise ValueError(f"source changed during generation: {source}")
-        sections.append(
-            f"<h2>{escape(name)}</h2><p>Ref <code>{escape(ref)}</code><br>"
-            f"Commit <code>{state.commit}</code></p><ul>{''.join(links)}</ul>"
-        )
+    if not write_index:
+        return metadata
     output.mkdir(parents=True, exist_ok=True)
     generated = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    render_index = runpy.run_path(
+        str(Path(__file__).with_name("render-review-site-index.py"))
+    )["render_html"]
     (output / "index.html").write_text(
-        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        "<title>GEISA Conformance Map Review</title><style>"
-        "body{font-family:system-ui,sans-serif;line-height:1.5;margin:0}"
-        "main{max-width:48rem;margin:auto;padding:2rem 1rem}code{overflow-wrap:anywhere}"
-        "</style></head><body><main><h1>GEISA Conformance Map Review</h1>"
-        f'<p>Generated: <time>{generated}</time> UTC</p>{"".join(sections)}'
-        "<p>Specification requirement candidates for review. Internal use only.</p>"
-        "</main></body></html>",
-        encoding="utf-8",
+        render_index([], None, generated, checkouts=metadata), encoding="utf-8"
     )
     (output / ".nojekyll").touch()
+    return metadata
 
 
 def main() -> int:
