@@ -7,131 +7,19 @@ Licensed under the Apache License, Version 2.0. See LICENSE.
 
 # GEISA Conformance Map
 
-GEISA Conformance Map will connect requirements in the GEISA specification and
-schemas to the conformance tests in this repository.
+The tool extracts requirement candidates from GEISA specification RST for ADM,
+API, and LEE. It writes YAML inventories and HTML reports for review. Candidates
+are not approved requirements or evidence of conformance-test coverage.
 
-It is intended to show:
-
-- what a selected GEISA version requires for each conformance pillar
-- whether a requirement comes from specification text, protobufs, JSON Schemas,
-  or profiles
-- which current Cukinia tests cover each requirement
-- what is missing or only partially covered
-- what changed between a release and current development
-
-LEE and API are the initial focus areas. ADM and VEE are intentionally paused
-while coverage and reporting on the first two pillars is improved.
-
-## Approach
-
-The tool builds on existing projects where possible rather than writing a full
-specification parser from scratch. The current code uses Docutils to parse RST
-specification text and GEISA-specific code to resolve local checkout details
-and extract requirement candidates.
-
-Planned integrations include:
-
-- Sphinx and Sphinx-Needs for linked requirement and test views where feasible
-- `protoc` descriptor sets for protobuf structure
-- Buf for protobuf linting and compatibility checks
-- `jsonschema` or `check-jsonschema` for JSON Schema validation
-
-Planned GEISA-specific work includes:
-
-- applying reviewed IDs and decisions
-- normalizing contract rules
-- scanning Cukinia tests
-- suggesting and storing approved mappings
-- determining applicability by pillar, profile, and capability
-- comparing releases with current development
-- generating reports and optional future test scaffolding
-
-## Planned workflow
-
-The planned workflow will:
-
-1. Resolve a release, commit, `latest`, or local workspace to an exact source
-   state
-2. Extract requirement candidates and contract rules derived from schemas and
-   protocol definitions
-3. Apply the reviewed decisions under `requirements/`
-4. Scan the existing Cukinia tests
-5. Suggest mappings and identify gaps where possible
-6. Generate reports under `build/conformance-map/`
-
-Reviewed release baselines may be committed under `requirements/baselines/`.
-
-## Current workflow
-
-Implemented today:
-
-1. Extract generated requirement candidates from LEE or API RST sources
-2. Write generated output under `build/conformance-map/`, which git ignores
-3. Preserve source and structural context for review
-
-Planned review and mapping work:
-
-1. Review candidates and split, merge, reject, or classify them
-2. Assign stable requirement IDs to reviewed requirements
-3. Discover/review existing conformance tests
-4. Propose requirement to test mappings
-5. Approve mappings through conformance team review
-6. Generate coverage, source-change, stale-test, and unmapped-requirement
-   reports (maybe)
-
-Note that a keyword or phrase occurrence is not automatically an independently
-testable requirement, and generated candidates are not automatically approved
-requirements. One test may cover several requirements, and one requirement
-may require several tests.  Proposed mappings should not be assumed to
-immediately be approved mappings or coverage until they are reviewed.
-
-## RST requirement extraction
-
-`extract-rst` currently supports the LEE and API pillars. It accepts the path
-to a local GEISA specification checkout, recursively scans the selected
-pillar's RST files, and records checkout details in the generated output:
-resolved path, branch, commit, and dirty state.
-
-The example below assumes the conformance and specification repositories are
-checked out as peers under the same GEISA workspace. Use `API` instead of
-`LEE` to extract API candidates.
+## Setup
 
 ```sh
-geisa-conformance-map extract-rst \
-  --source ../specification \
-  --pillar LEE \
-  --output build/conformance-map/candidates/lee.yaml
+cd ~/work/GEISA/conformance
+tools/conformance-map/setup-venv.sh
+source tools/conformance-map/.venv/bin/activate
 ```
 
-The extractor will output generated candidates. Each record has a repeatable
-candidate identifier for the generated source block.
-
-The extractor scans the selected pillar top-level source file when present and
-every RST file below `source/lee` or `source/api` recursively. It extracts
-paragraph and list-item blocks with explicit `MUST`, `MUST NOT`, `SHALL`, or
-`SHALL NOT` keywords. Each match records the normalized requirement keyword,
-the spelling found in the source, and whether the source used unusual
-capitalization. Totals include every match, including multiple requirement
-keywords in the same source block.
-
-Generated candidates retain the source path, section, approximate line,
-checkout branch, commit, list context, and standard or custom admonition
-context. Immediately following child lists and nested child lists are also
-retained.
-
-A list immediately following a block with one requirement keyword is now split
-into separate individual candidates. Nested list items are included and inherit
-the nearest applicable parent keyword.
-
-The tool currently processes RST specification text only. It does not yet
-process protobuf definitions or JSON Schemas, and it does not interpret table
-structures. Explicit requirement keywords in paragraph-like table cells may be
-extracted, but row, column, header, and other table meaning are not
-interpreted. Handling of tables are currently planned future work.
-
-## Repository layout
-
-A typical GEISA development layout is:
+A common checkout layout is:
 
 ```text
 ~/work/GEISA/
@@ -140,32 +28,20 @@ A typical GEISA development layout is:
     └── schemas/
 ```
 
-`specification` is required by `extract-rst`. The schemas directory is
-`specification/schemas/`; it is not required by `extract-rst` today,
-but planned protobuf and JSON Schema extraction may use it. The diagram shows
-one common local layout. `--source` can point to a valid specification
-checkout in another layout.
+The extractor needs the specification checkout. It does not use the schemas
+directory. `--source` can point to a checkout elsewhere.
 
-- `requirements/` contains reviewed project data and release baselines
-- `tools/conformance-map/` contains the implementation and committed docs
-- `build/conformance-map/` contains generated output and is ignored by Git
+## Extracting candidates
 
-## Local setup
+The tool scans each pillar's top-level file and all RST files under its directory:
 
-Create the local development environment:
+| Pillar | Top-level file | Directory |
+| --- | --- | --- |
+| ADM | `source/adm.rst` | `source/adm/` |
+| API | `source/api.rst` | `source/api/` |
+| LEE | `source/linux-environment.rst` | `source/lee/` |
 
-```sh
-cd ~/work/GEISA/conformance
-tools/conformance-map/setup-venv.sh
-source tools/conformance-map/.venv/bin/activate
-```
-
-## Running the extractor
-
-Make sure you've run setup-venv.sh and activated it as above. The examples use
-the layout shown above, with `conformance` beside `specification` and schemas
-nested inside `specification/schemas/`. If you use another layout, adjust
-`--source` to your specification checkout.
+With the virtual environment active, run from the conformance root:
 
 ```sh
 geisa-conformance-map extract-rst \
@@ -178,45 +54,72 @@ geisa-conformance-map extract-rst \
   --pillar API \
   --output build/conformance-map/candidates/api.yaml
 
+geisa-conformance-map extract-rst \
+  --source ../specification \
+  --pillar ADM \
+  --output build/conformance-map/candidates/adm.yaml
+
 deactivate
 ```
 
-LEE output is written to `build/conformance-map/candidates/lee.yaml`. API
-output is written to `build/conformance-map/candidates/api.yaml`. The current
-specification checkout produces ~25+ LEE candidates and 80+ API candidates
-against the 0.9.0 specification, but will change as both the tool and the
-specification changes.
+Generated files under `build/conformance-map/` are ignored by Git and should not
+be committed. Counts depend on the specification commit and tool version.
+Use a clean v0.9.0 checkout for release comparisons.
 
-`build/conformance-map/` is set to be ignored by Git, and generated YAML files
-are not intended to be committed.
+Candidates include source paths, sections, approximate lines, and the checkout's
+branch, commit, and local-change status. Source spelling, lists, and admonitions
+are kept for review. IDs stay the same when the path, line, and text are unchanged.
+Table rows have different IDs from the isolated cells they replace.
 
-Inspect the generated output with:
+### Keywords and applicability
 
-```sh
-python - <<'PY'
-from pathlib import Path
+Paragraphs and list items match MUST, MUST NOT, SHALL, SHALL NOT, and REQUIRED,
+regardless of case. Source capitalization is recorded. A following list can
+inherit a single requirement keyword, including through nested lists. Standalone
+SHOULD and MAY prose is not extracted.
 
-import yaml
+REQUIRED stays separate from MUST. Uses such as `not required`, `if required`,
+`as required`, `where required`, and `required when` are marked as contextual.
+They remain visible for wording review but do not pass a requirement level to
+child lists or tables. Other REQUIRED matches also need review.
 
-for pillar in ("lee", "api"):
-    path = Path(f"build/conformance-map/candidates/{pillar}.yaml")
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+ADM remains one pillar. Explicit roles, scope, and applicability are kept with
+their rows and surrounding text. The tool does not infer them from general prose.
 
-    print(
-        pillar.upper(),
-        "candidates:",
-        data["candidate_count"],
-        "keyword matches:",
-        data["keyword_occurrence_count"],
-        "unusual capitalization:",
-        data["noncanonical_keyword_count"],
-    )
-PY
-```
+### Tables
 
-### Generating review reports
+Supported formats are grid and simple tables, `list-table`, Sphinx `flat-table`
+with `cspan`/`rspan`, and CSV tables. Local CSV files must be inside the RST source
+root; document-relative and source-root paths are supported. Remote URLs and
+paths outside that root are rejected.
 
-Generate HTML review reports after generating the candidate YAML files:
+Reports keep captions, headers, cells, spans, source locations, and preceding
+text. Rows can inherit a single parent requirement or use a level from a column
+or caption. Explicit level columns take precedence. Leading Optional or
+Conditional qualifiers in information, description, or applicability cells also
+override caption and inherited levels. For example, /3608 remains Optional in
+the device-management object table.
+
+Optional, MAY, Conditional, and M/O values are kept without making them mandatory.
+Each row is extracted once, without duplicate cell candidates. Tables such as
+AppID allocation ranges and the LwM2M Object-version baseline are kept as
+supporting information without making every row a separate requirement.
+
+### Excluded sections
+
+These sections and their descendants are excluded:
+
+- **Open Questions** in every scanned pillar.
+- **Data Distribution for Platform** in `source/adm/data-distribution.rst`,
+  including Platform Event Reporting.
+
+Later sibling sections remain included, as do Application Messaging and
+application Data Distribution. Draft admonitions alone do not exclude content.
+The extraction audit records each exclusion's location and reason.
+
+## Review reports
+
+With the virtual environment active, generate HTML from any pillar inventory:
 
 ```sh
 python tools/conformance-map/scripts/generate-review-report.py \
@@ -224,49 +127,61 @@ python tools/conformance-map/scripts/generate-review-report.py \
   build/conformance-map/candidates/lee-review.html
 
 python tools/conformance-map/scripts/generate-review-report.py \
-  build/conformance-map/candidates/api.yaml \
-  build/conformance-map/candidates/api-review.html
+  build/conformance-map/candidates/adm.yaml \
+  build/conformance-map/candidates/adm-review.html
 ```
 
-These reports are generated for review. Open them in a browser. Source links
-open the recorded specification commit and line in a new tab. A report from a
-dirty checkout may include local text that differs from the linked commit.
-Reports are ignored and should not be committed. The HTML is not an approved
-requirements catalog. Review decisions are not stored in these reports. They
-will be stored separately. Generated list-item candidates are marked as list
-items in the report.
+Open the reports in a browser. Source links use the recorded commit and line;
+local edits may differ from that commit. Reports show parent requirements,
+source context, table levels, exclusions, and parser messages. Search and filters
+help review the candidates. Review decisions are not saved in these reports.
 
-## Planned commands
+### Report site
 
-The final command names may change as the implementation is extended.
+The Pages workflow generates LEE/API reports for v0.9.0 and ADM/API/LEE reports
+for current specification main. To generate the same site locally, use clean
+checkouts of those references:
 
-```text
-geisa-conformance-map inventory --target tag:v0.9.0
-geisa-conformance-map compare --baseline tag:v0.9.0 --target latest
-geisa-conformance-map report --target latest
-geisa-conformance-map scaffold --pillar LEE
+```sh
+python tools/conformance-map/scripts/generate-review-site.py \
+  --specification latest main ../specification ADM,API,LEE \
+  --specification 0.9.0 v0.9.0 ../specification-0.9.0 LEE,API \
+  --output build/conformance-map/pages \
+  --candidates build/conformance-map/candidates
 ```
 
-## Status
+Each `--specification` entry gives an output directory name, display ref,
+checkout path, and comma-separated pillar list. The script checks source commits,
+YAML output, and HTML files. It does not fetch, switch refs, or resolve display
+labels. Select the correct checkouts and use fresh output directories to avoid
+stale files. An eventual v1.0.0 release needs another checkout and entry.
+Local generation does not deploy the site.
 
-Implemented:
+## Limitations
 
-- RST extraction for LEE and API
-- Recognition of `MUST`, `MUST NOT`, `SHALL`, and `SHALL NOT`
-- Paragraph and list-item candidate extraction
-- Multiple keyword matches retained in one source block
-- Immediately following child lists and nested child lists retained
-- Standard and custom admonition context retained
-- Source path, section, approximate line, branch, commit, and dirty state
-  retained
-- Generated `requirement-candidate` records with repeatable candidate IDs
+This is a Docutils parser, not a full Sphinx build. Some Sphinx roles, directives,
+and substitutions remain unresolved. Parser messages are included for review.
+General includes, raw content, and network insertion are disabled. The flat-table
+adapter handles the demonstrated list/span patterns, not every extension option
+or nested table layout.
 
-Not yet implemented:
+Source lines may be approximate. CSV links use physical record start lines and
+keep the referring RST location. Constraints without keywords, ambiguous parent
+requirements, and requirements far from a table need manual review. Keyword
+matches and table labels do not settle their meaning or testability.
 
-- Protobuf definitions and descriptor-set extraction
-- JSON Schema extraction
-- Buf compatibility data
-- Handling of tables
-- Cukinia test discovery
-- Requirement-to-test mappings
-- Coverage reports
+Registry XML, protobuf, JSON Schema, reviewed requirement IDs, and conformance
+test discovery, mapping, and coverage are not implemented.
+
+## Validation
+
+With the development environment active, run from `tools/conformance-map`:
+
+```sh
+python -m pytest
+black --check src tests scripts
+pylint src/geisa_conformance_map
+```
+
+For workflow changes, also run `actionlint` on the affected files when available.
+These checks cover the tool and its reports, not device conformance.

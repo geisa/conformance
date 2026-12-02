@@ -80,6 +80,24 @@ def _matches(candidate: dict[str, Any]) -> list[dict[str, Any]]:
 def _filter_levels(candidate: dict[str, Any]) -> list[str]:
     """Return requirement levels used by the filter."""
 
+    table_levels = candidate["requirement"].get("table_levels", [])
+    if table_levels:
+        declared = [_compact(level["value"]) for level in table_levels]
+        declared = [
+            (
+                value.upper()
+                if value.upper()
+                in ("MUST", "MUST NOT", "SHALL", "SHALL NOT", "REQUIRED")
+                else value
+            )
+            for value in declared
+        ]
+        return list(
+            dict.fromkeys(
+                declared
+                + [_compact(match.get("level", "")) for match in _matches(candidate)]
+            )
+        )
     inherited_level = candidate["requirement"].get("inherited_level")
     if inherited_level:
         return [_compact(inherited_level)]
@@ -95,6 +113,11 @@ def _summary_levels(candidate: dict[str, Any]) -> list[str]:
 def _level_display(candidate: dict[str, Any]) -> str:
     """Return compact requirement-level display text for a candidate."""
 
+    table_levels = candidate["requirement"].get("table_levels", [])
+    if table_levels:
+        return ", ".join(
+            f"{level['value']} ({level['column']})" for level in table_levels
+        )
     inherited_level = candidate["requirement"].get("inherited_level")
     if inherited_level:
         return f"{_compact(inherited_level)} (from parent)"
@@ -137,28 +160,99 @@ def _metadata(data: dict[str, Any]) -> str:
         ("Source path", source.get("path")),
         ("Source branch", source.get("branch")),
         ("Source commit", source.get("commit")),
-        ("Source checkout dirty", source.get("dirty")),
-        ("Requirement keyword match count", data.get("keyword_occurrence_count", 0)),
-        ("Unusual-capitalization count", data.get("noncanonical_keyword_count", 0)),
+        ("Local source changes", source.get("dirty")),
+        ("Keyword matches", data.get("keyword_occurrence_count", 0)),
+        ("Unusual capitalization", data.get("noncanonical_keyword_count", 0)),
     ]
     items = "".join(
         f"<dt>{_escape(name)}</dt><dd>{_escape(value)}</dd>" for name, value in fields
     )
     items += (
-        "<dt>Candidate count</dt>"
+        "<dt>Candidates</dt>"
         f"<dd><strong>{_escape(data.get('candidate_count', 0))}</strong></dd>"
     )
     warning = ""
     if source.get("dirty"):
-        warning = (
-            '<p class="warning">This report contains local source text from a dirty '
-            "checkout. Source links point to the recorded commit and may not include "
-            "local modifications.</p>"
-        )
+        warning = '<p class="warning">Local source changes may differ from the linked commit.</p>'
     return f'<section class="metadata"><dl>{items}</dl>{warning}</section>'
 
 
-def _context(candidate: dict[str, Any]) -> str:
+def _table_html(data: dict[str, Any], *, has_parent: bool = False) -> str:
+    """Render a structured table with escaped source contents."""
+    headers = "".join(
+        f"<th scope='col'>{_escape(value)}</th>" for value in data.get("headers", [])
+    )
+    rows = "".join(
+        "<tr>"
+        + "".join(f"<td>{_escape(cell['text'])}</td>" for cell in row["cells"])
+        + "</tr>"
+        for row in data.get("rows", [])
+    )
+    caption = _escape(data.get("caption") or "Source table")
+    intro = data.get("introducing_text")
+    label = "Parent requirement" if has_parent else "Source context"
+    context = f"<p><strong>{label}:</strong> {_escape(intro)}</p>" if intro else ""
+    group = data.get("group_label")
+    if group:
+        context += f"<p><strong>Table group:</strong> {_escape(group)}</p>"
+    return (
+        f"{context}<div class='table-scroll'><table><caption>{caption}</caption>"
+        f"<thead><tr>{headers}</tr></thead><tbody>{rows}</tbody></table></div>"
+    )
+
+
+def _extraction_audit(data: dict[str, Any], parent_requirements: set[str]) -> str:
+    """Show excluded sections, supporting tables, and parser messages."""
+    parts = []
+    for audit in data.get("audit", {}).get("files", []):
+        for excluded in audit.get("excluded_sections", []):
+            link = _source_link(
+                {"path": excluded["path"], "line_start": excluded["line"]},
+                data["source"].get("commit"),
+            )
+            location = " > ".join(excluded["section_path"])
+            source = f"<a href='{_escape(link)}'>Source</a>" if link else ""
+            parts.append(
+                f"<li>{_escape(excluded['path'])}: {_escape(location)}. "
+                f"{_escape(excluded['reason'])} {source}</li>"
+            )
+    exclusions = (
+        "<h2>Excluded sections</h2><ul>" + "".join(parts) + "</ul>"
+        if parts
+        else "<h2>Excluded sections</h2><p>None.</p>"
+    )
+    tables = []
+    diagnostics = []
+    for audit in data.get("audit", {}).get("files", []):
+        for table in audit.get("tables", []):
+            if table.get("candidate_rows"):
+                continue
+            link = _source_link(
+                {"path": table["path"], "line_start": table["line"]},
+                data["source"].get("commit"),
+            )
+            source = f"<a href='{_escape(link)}'>Open source</a>" if link else ""
+            table_html = _table_html(
+                table,
+                has_parent=table.get("parent_candidate_id") in parent_requirements,
+            )
+            tables.append(
+                f"<details><summary>{_escape(table['path'])}: "
+                f"{_escape(table.get('caption') or 'Supporting table')}</summary>"
+                f"{source}{table_html}</details>"
+            )
+        diagnostics.extend(audit.get("parser_diagnostics", []))
+    messages = html.escape(json.dumps(diagnostics, indent=2), quote=False)
+    return (
+        f"<section class='metadata'>{exclusions}"
+        "<h2>Supporting tables</h2><p>Table rows are not necessarily individual requirements.</p>"
+        + "".join(tables)
+        + f"<details><summary>Parser messages ({len(diagnostics)})</summary>"
+        f"<pre>{messages}</pre></details></section>"
+    )
+
+
+def _context(candidate: dict[str, Any], parent_requirements: set[str]) -> str:
     """Render available context fields for one candidate."""
 
     context = candidate.get("context", {})
@@ -178,7 +272,24 @@ def _context(candidate: dict[str, Any]) -> str:
     if children:
         values.append(f"<dt>Child items</dt><dd>{len(children)}</dd>")
 
-    return f'<dl class="context">{"".join(values)}</dl>' if values else ""
+    table_html = ""
+    table = context.get("table")
+    if table:
+        table_html = _table_html(
+            {**table, "rows": [{"cells": table["cells"]}]},
+            has_parent=context.get("parent_candidate_id") in parent_requirements,
+        )
+    usage = [match for match in _matches(candidate) if match.get("usage")]
+    for match in usage:
+        label = (
+            "Needs review" if match["usage"] == "review-required" else match["usage"]
+        )
+        values.append(
+            f"<dt>REQUIRED context</dt><dd>{_escape(label)} "
+            f"{_escape(match.get('qualifier', ''))}</dd>"
+        )
+    details = f'<dl class="context">{"".join(values)}</dl>' if values else ""
+    return details + table_html
 
 
 def _source_details(candidate: dict[str, Any]) -> str:
@@ -191,7 +302,7 @@ def _source_details(candidate: dict[str, Any]) -> str:
     children_html = ""
     if children:
         serialized = html.escape(json.dumps(children, indent=2), quote=False)
-        children_html = f"<dt>Child-list data</dt><dd><pre>{serialized}</pre></dd>"
+        children_html = f"<dt>List data</dt><dd><pre>{serialized}</pre></dd>"
     parent_html = ""
     parent_candidate_id = context.get("parent_candidate_id")
     if parent_candidate_id:
@@ -217,7 +328,7 @@ def _source_details(candidate: dict[str, Any]) -> str:
         )
     return (
         '<details class="source-details"><summary>Source details</summary><dl>'
-        f"<dt>Generated candidate ID</dt><dd>{_escape(candidate.get('candidate_id', ''))}</dd>"
+        f"<dt>Candidate ID</dt><dd>{_escape(candidate.get('candidate_id', ''))}</dd>"
         f"<dt>Document</dt><dd>{_escape(source.get('document', ''))}</dd>"
         f"<dt>Line</dt><dd>{_escape(source.get('line_start', ''))}</dd>"
         f"{parent_html}{list_path_html}{source_keyword_html}{children_html}</dl></details>"
@@ -244,6 +355,7 @@ def _document_section(source: dict[str, Any]) -> str:
 def _candidate_card(  # pylint: disable=too-many-locals
     candidate: dict[str, Any],
     commit: object,
+    parent_requirements: set[str],
 ) -> str:
     """Render one candidate card."""
 
@@ -265,18 +377,21 @@ def _candidate_card(  # pylint: disable=too-many-locals
     source_label = f"{_compact(source.get('path', ''))}:{source.get('line_start', '')}"
     warning = ""
     if any(match.get("noncanonical_case") for match in matches):
-        warning = '<p class="case-warning">Unusual capitalization in source keyword</p>'
+        warning = '<p class="case-warning">Unusual keyword capitalization</p>'
     search_text = " ".join(
         [
             _compact(source.get("path", "")),
             _compact(source.get("section", "")),
             _compact(requirement.get("source_text", "")),
+            _compact(context.get("table", {})),
         ]
     ).lower()
     candidate_hash = _candidate_hash(candidate)
     list_item_badge = (
         '<span class="list-item-badge">List item</span>' if is_list_item else ""
     )
+    if context.get("table_row"):
+        list_item_badge += '<span class="list-item-badge">Table row</span>'
     return (
         f'<article id="candidate-{_escape(candidate_hash)}" class="candidate" '
         f'data-candidate-id="{_escape(candidate.get("candidate_id", ""))}" '
@@ -292,7 +407,7 @@ def _candidate_card(  # pylint: disable=too-many-locals
         f"<div class=\"requirement-text\">{_escape(requirement.get('source_text', ''))}</div>"
         '<p class="source"><strong>Source:</strong> '
         f'<span class="source-location">{_escape(source_label)}</span> {link_html}</p>'
-        f"{warning}{_context(candidate)}{_source_details(candidate)}"
+        f"{warning}{_context(candidate, parent_requirements)}{_source_details(candidate)}"
         "</article>"
     )
 
@@ -320,7 +435,7 @@ def _controls(data: dict[str, Any]) -> str:
         'id="match-count"></strong><span id="level-summary" '
         'class="level-summary"></span></p><div class="control-row">'
         '<label><strong>Search</strong> <input id="search" type="search" '
-        'placeholder="Source, section, or requirement text"></label>'
+        'placeholder="File, section, or text"></label>'
         '<label><strong>Requirement</strong> <select id="keyword"><option value="">All</option>'
         f"{keyword_options}</select></label>"
         '<label><strong>Source file</strong> <select id="source"><option value="">All</option>'
@@ -336,8 +451,14 @@ def render_report(data: dict[str, Any]) -> str:
     """Render a self-contained HTML report."""
 
     source = data["source"]
+    parent_requirements = {
+        candidate.get("candidate_id")
+        for candidate in data["candidates"]
+        if candidate["requirement"].get("inherited_level")
+        or any(match.get("usage") != "contextual" for match in _matches(candidate))
+    }
     cards = "".join(
-        _candidate_card(candidate, source.get("commit"))
+        _candidate_card(candidate, source.get("commit"), parent_requirements)
         for candidate in data["candidates"]
     )
     return f"""<!doctype html>
@@ -388,6 +509,10 @@ h1 {{ margin-bottom: .25rem; }}
 .source-location {{ font-family: ui-monospace, monospace; }}
 .source a {{ margin-left: .5rem; font-family: system-ui, sans-serif; }}
 details {{ margin-top: .8rem; }}
+.table-scroll {{ overflow-x: auto; }}
+table {{ border-collapse: collapse; width: 100%; margin-top: .8rem; }}
+th, td {{ border: 1px solid GrayText; text-align: left; padding: .4rem; }}
+caption {{ text-align: left; font-weight: bold; }}
 pre {{ white-space: pre-wrap; overflow-wrap: anywhere; }}
 @media print {{
   .controls {{ display: none; }}
@@ -399,6 +524,7 @@ pre {{ white-space: pre-wrap; overflow-wrap: anywhere; }}
 <body><main>
 <h1>{_escape(data['pillar'])} Requirement Candidate Review</h1>
 {_metadata(data)}
+{_extraction_audit(data, parent_requirements)}
 {_controls(data)}
 <section id="candidates">{cards}</section>
 </main>
@@ -432,8 +558,8 @@ function filterCards() {{
   }}
   count.textContent = `${{matches}} matching candidate${{matches === 1 ? '' : 's'}}`;
   levelSummary.textContent = [...levelCounts.entries()]
-    .map(([level, total]) => ` · ${{level}} ${{total}}`)
-    .join('');
+    .map(([level, total]) => `(${{level}}: ${{total}})`)
+    .join(' ');
 }}
 for (const control of [search, keyword, source, unusual, admonition, children]) {{
   control.addEventListener('input', filterCards);

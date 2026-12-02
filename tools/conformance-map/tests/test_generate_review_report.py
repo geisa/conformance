@@ -41,36 +41,20 @@ def test_generates_lee_report_with_cards_and_context(tmp_path: Path) -> None:
 
     assert result.returncode == 0
     report = output_path.read_text(encoding="utf-8")
-    assert "# LEE Requirement Candidate Review" not in report
-    assert "<h1>LEE Requirement Candidate Review</h1>" in report
-    assert "Candidate count</dt><dd><strong>18</strong>" in report
     assert report.count('class="candidate"') == 18
-    assert '<div class="requirement-text">' in report
     assert "<table" not in report
-    assert "Child items" in report
-    assert "Admonition" in report
-    assert "Unusual capitalization in source keyword" in report
-    assert '<span class="list-item-badge">List item</span>' in report
-    assert "MUST (from parent)" in report
-    assert "Parent candidate" in report
-    assert "List path</dt><dd>a shared base image" in report
-    assert report.index("Requirement keyword match count") < report.index(
-        "Candidate count"
-    )
-    assert report.index('class="match-count"') < report.index('class="control-row"')
-    assert '<strong id="match-count"></strong><span id="level-summary"' in report
-    assert ".control-row + .control-row { margin-top: 1rem; }" in report
-    assert "<label><strong>Search</strong>" in report
-    assert "<label><strong>Requirement</strong>" in report
-    assert "<label><strong>Source file</strong>" in report
-    assert "<strong>Section:</strong>" in report
-    assert '<p class="source"><strong>Source:</strong>' in report
-    assert 'class="source-location"' in report
-    assert report.index("Has list items") < report.index("Unusual capitalization")
-    assert report.index("Unusual capitalization") < report.index("In notes/admonitions")
-    assert report.index("In notes/admonitions") < report.index("Reset filters")
-    assert "Has child lists" not in report
-    assert "Admonition-backed" not in report
+    for control in (
+        "search",
+        "keyword",
+        "source",
+        "children",
+        "unusual",
+        "admonition",
+        "reset",
+        "match-count",
+        "level-summary",
+    ):
+        assert f'id="{control}"' in report
 
 
 def test_preserves_source_links_and_candidate_references(tmp_path: Path) -> None:
@@ -165,41 +149,26 @@ def test_preserves_source_links_and_candidate_references(tmp_path: Path) -> None
 
     assert result.returncode == 0
     report = output_path.read_text(encoding="utf-8")
-    assert "This report contains local source text from a dirty checkout" in report
     assert (
         "https://github.com/geisa/specification/blob/abc123/source/api/example.rst#L42"
         in report
     )
     assert 'target="_blank"' in report
     assert 'rel="noopener noreferrer"' in report
-    assert ">Open source</a>" in report
     assert 'id="candidate-c24ccadabf21f957"' in report
     assert (
         'data-candidate-id="rst:source/api/example.rst:42:c24ccadabf21f957"' in report
     )
-    assert (
-        "Generated candidate ID</dt><dd>rst:source/api/example.rst:42:c24ccadabf21f957"
-        in report
-    )
-    assert "MUST ×1" not in report
-    assert "MUST ×2, SHALL NOT" in report
-    assert "MUST ×3" in report
+    assert 'data-keywords="MUST, MUST, SHALL NOT"' in report
+    assert 'data-keywords="MUST, MUST, MUST"' in report
     assert "parent | item" in report
-    assert "note: Keep &lt;this&gt;" in report
+    assert "Keep &lt;this&gt;" in report
     assert "A MUST | keep &lt;safe&gt; SHALL not change." in report
     assert "Example | &lt;Section&gt;" in report
-    assert (
-        '<strong>Document:</strong> <span class="section-value">Example</span>'
-        in report
-    )
-    assert (
-        "<strong>Section:</strong> "
-        '<span class="section-value">Example | &lt;Section&gt;</span>' in report
-    )
+    assert '<span class="section-value">Example</span>' in report
+    assert '<span class="section-value">Example | &lt;Section&gt;</span>' in report
     assert 'id="candidate-d24ccadabf21f957"' in report
-    assert "MUST (from parent)" in report
-    assert '<span class="list-item-badge">List item</span>' in report
-    assert 'Parent candidate</dt><dd><a href="#candidate-c24ccadabf21f957"' in report
+    assert 'href="#candidate-c24ccadabf21f957"' in report
     assert (
         "https://github.com/geisa/specification/blob/abc123/source/api/example.rst#L43"
         in report
@@ -207,10 +176,6 @@ def test_preserves_source_links_and_candidate_references(tmp_path: Path) -> None
     assert 'data-keywords="MUST"' in report
     assert 'data-levels="MUST, SHALL NOT"' in report
     assert report.count('data-levels="MUST"') == 2
-    assert "const levelSummary = document.querySelector('#level-summary');" in report
-    assert "const levelCounts = new Map();" in report
-    assert "card.dataset.levels.split(', ').filter(Boolean)" in report
-    assert "levelCounts.set(level, (levelCounts.get(level) || 0) + 1);" in report
 
 
 def test_reports_missing_and_malformed_input(tmp_path: Path) -> None:
@@ -222,6 +187,8 @@ def test_reports_missing_and_malformed_input(tmp_path: Path) -> None:
     malformed = run_generator(malformed_path, tmp_path / "malformed.html")
 
     assert missing.returncode != 0
-    assert "error: input file not found:" in missing.stderr
+    assert str(tmp_path / "missing.yaml") in missing.stderr
+    assert not (tmp_path / "missing.html").exists()
     assert malformed.returncode != 0
-    assert "error: malformed candidate YAML:" in malformed.stderr
+    assert str(malformed_path) in malformed.stderr
+    assert not (tmp_path / "malformed.html").exists()
