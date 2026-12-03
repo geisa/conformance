@@ -10,12 +10,14 @@ on:
             - 'requirements/**'
             - 'tools/conformance-map/**'
             - '.github/workflows/ci-conformance-map.yml'
+            - '.github/workflows/publish-conformance-map-pages.yml'
     pull_request:
         branches: [main]
         paths-ignore:
             - 'requirements/**'
             - 'tools/conformance-map/**'
             - '.github/workflows/ci-conformance-map.yml'
+            - '.github/workflows/publish-conformance-map-pages.yml'
 
 env:
   CQFD_VERSION: 5.10.2
