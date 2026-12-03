@@ -423,8 +423,7 @@ def render_html(
       <div class="eyebrow">Grid Edge Interoperability &amp; Security Alliance</div>
       <h1>GEISA Conformance Map Review</h1>
       <p class="summary">
-        Specification requirement candidates for review. Internal use only.
-        Candidates are not approved requirements or evidence of conformance-test coverage.
+        Specification requirements for review; intended for internal use only.
       </p>
 
       <div class="sections">
