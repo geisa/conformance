@@ -13,11 +13,13 @@ on:
       - "requirements/**"
       - "tools/conformance-map/**"
       - ".github/workflows/ci-conformance-map.yml"
+      - ".github/workflows/publish-conformance-map-pages.yml"
   pull_request:
     paths:
       - "requirements/**"
       - "tools/conformance-map/**"
       - ".github/workflows/ci-conformance-map.yml"
+      - ".github/workflows/publish-conformance-map-pages.yml"
 
 permissions:
   contents: read
@@ -51,7 +53,7 @@ jobs:
         run: python -m pytest
 
       - name: Check formatting
-        run: black --check src tests
+        run: black --check src tests scripts
 
       - name: Run pylint
         run: pylint src/geisa_conformance_map

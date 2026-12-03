@@ -43,7 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
     extract_rst.add_argument(
         "--pillar",
         required=True,
-        choices=("API", "LEE"),
+        choices=("ADM", "API", "LEE"),
         help="conformance pillar to extract",
     )
     extract_rst.add_argument(

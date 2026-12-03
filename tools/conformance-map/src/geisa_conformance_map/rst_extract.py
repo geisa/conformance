@@ -18,12 +18,20 @@ import yaml
 from docutils import nodes
 from docutils.core import publish_doctree
 
+from geisa_conformance_map.rst_tables import (
+    ancestor,
+    preceding_context,
+    register_table_directives,
+    serialize_table,
+)
+
 _REQUIREMENT_PATTERN = re.compile(
-    r"\b(MUST NOT|SHALL NOT|MUST|SHALL)\b",
+    r"\b(MUST NOT|SHALL NOT|MUST|SHALL|REQUIRED)\b",
     flags=re.IGNORECASE,
 )
 
 _PILLAR_PATHS = {
+    "ADM": ("adm.rst", "adm"),
     "API": ("api.rst", "api"),
     "LEE": ("linux-environment.rst", "lee"),
 }
@@ -46,7 +54,7 @@ class CandidateContext:
     relative_path: str
     pillar: str
     document: nodes.document
-    paragraph: nodes.paragraph
+    paragraph: nodes.Element
 
 
 def _run_git(source: Path, *args: str) -> str | None:
@@ -171,7 +179,7 @@ def _candidate_id(path: str, line: int | None, source_text: str) -> str:
 
 
 def _canonical_level(value: str) -> str:
-    """Return a requirement level in canonical uppercase form."""
+    """Return the uppercase requirement level."""
 
     return " ".join(value.upper().split())
 
@@ -195,6 +203,25 @@ def _matches(source_text: str) -> list[dict[str, Any]]:
             }
         )
 
+    for match in matches:
+        if match["level"] == "REQUIRED":
+            prefix = source_text[: match["start"]]
+            qualifier = re.search(
+                r"\b(not|if|as|where|when|may(?: also)?(?: be| become)?"
+                r"|might(?: be)?)\s+$",
+                prefix,
+                re.IGNORECASE,
+            )
+            suffix = re.match(
+                r"\s+(when|if|where|according to)\b",
+                source_text[match["end"] :],
+                re.IGNORECASE,
+            )
+            match["usage"] = "contextual" if qualifier or suffix else "review-required"
+            if qualifier:
+                match["qualifier"] = qualifier.group(1)
+            elif suffix:
+                match["qualifier"] = suffix.group(1)
     return matches
 
 
@@ -228,7 +255,7 @@ def _serialize_list_item(item: nodes.list_item) -> dict[str, Any]:
 
 
 def _following_list_node(
-    paragraph: nodes.paragraph,
+    paragraph: nodes.Element,
 ) -> nodes.bullet_list | nodes.enumerated_list | None:
     """Return the list immediately following the paragraph."""
 
@@ -299,7 +326,7 @@ def _recursive_list_items(
 
 
 def _admonition_context(
-    paragraph: nodes.paragraph,
+    paragraph: nodes.Element,
 ) -> dict[str, Any] | None:
     """Describe the nearest enclosing RST admonition."""
 
@@ -427,14 +454,276 @@ def _list_item_candidate(
     return candidate
 
 
+def _section_path(node: nodes.Node, document: nodes.document) -> list[str]:
+    """Return explicit source hierarchy, including the document title."""
+    sections = []
+    current = node
+    while current is not None:
+        if isinstance(current, nodes.section):
+            sections.append(
+                next(
+                    child.astext()
+                    for child in current.children
+                    if isinstance(child, nodes.title)
+                )
+            )
+        current = current.parent
+    title = _document_title(document)
+    return ([title] if title else []) + list(reversed(sections))
+
+
+def _exclude_sections(document: nodes.document, path: str) -> list[dict[str, Any]]:
+    """Prune only explicit section subtrees, leaving following siblings intact."""
+    exclusions = []
+    for section in [document, *document.findall(nodes.section)]:
+        title = next(
+            (
+                child.astext()
+                for child in section.children
+                if isinstance(child, nodes.title)
+            ),
+            "",
+        )
+        reason = None
+        if title.casefold() == "open questions":
+            reason = (
+                "Open questions are unresolved discussion, not requirement candidates."
+            )
+        if (
+            path == "source/adm/data-distribution.rst"
+            and title.casefold() == "data distribution for platform"
+        ):
+            reason = (
+                "Platform Data Distribution, including Event Reporting, "
+                "is deferred from this inventory."
+            )
+        if reason:
+            exclusions.append(
+                {
+                    "path": path,
+                    "section": title,
+                    "section_path": _section_path(section, document),
+                    "line": section.line
+                    or next(
+                        (child.line for child in section.children if child.line), None
+                    ),
+                    "reason": reason,
+                }
+            )
+            if section is document:
+                document.children.clear()
+                break
+            section.parent.remove(section)
+    return exclusions
+
+
+def _inherited_table_match(parent: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Prefer MUST/SHALL matches over descriptive REQUIRED uses."""
+    parent_matches = parent["requirement"]["matches"] if parent else []
+    inheritable = [
+        match for match in parent_matches if match.get("usage") != "contextual"
+    ]
+    normative = [match for match in inheritable if match["level"] != "REQUIRED"]
+    inheritable = normative or inheritable
+    levels = {match["level"] for match in inheritable}
+    return inheritable[0] if len(levels) == 1 else None
+
+
+def _caption_level(caption: str | None) -> str | None:
+    """Retain declared caption levels without promoting negated/mixed labels."""
+    values = list(
+        dict.fromkeys(
+            re.findall(
+                r"\b(Required|Mandatory|Optional|Conditional)\b",
+                caption or "",
+                re.IGNORECASE,
+            )
+        )
+    )
+    if not values:
+        return None
+    matches = _matches(caption or "")
+    if any(match.get("usage") == "contextual" for match in matches):
+        return (
+            "Not required"
+            if any(match.get("qualifier", "").lower() == "not" for match in matches)
+            else "Contextual REQUIRED"
+        )
+    return " / ".join(values)
+
+
+def _row_levels(
+    headers: list[str], texts: list[str], columns: list[int]
+) -> list[dict[str, str]]:
+    """Prefer level columns, then explicit Optional/Conditional row qualifiers."""
+    levels = [
+        {"column": headers[column], "value": texts[column]}
+        for column in columns
+        if texts[column]
+    ]
+    if levels:
+        return levels
+    for header, text in zip(headers, texts):
+        if header.casefold() not in (
+            "information",
+            "description",
+            "applicability",
+            "meaning / applicability",
+            "applicability / notes",
+        ):
+            continue
+        qualifier = re.match(r"^(Optional|Conditional)\b", text, re.IGNORECASE)
+        if qualifier:
+            levels.append({"column": header, "value": qualifier.group(1)})
+    return levels
+
+
+def _table_candidates(  # pylint: disable=too-many-locals,too-many-branches
+    table: nodes.table,
+    context: CandidateContext,
+    candidates_by_node: dict[int, dict[str, Any]],
+    root: Path,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Generate whole-row candidates; retain supporting tables in the audit."""
+    data = serialize_table(table, root)
+    intro = preceding_context(table)
+    intro_text = " ".join(intro.astext().split()) if intro is not None else None
+    parent = candidates_by_node.get(id(intro))
+    inherited = _inherited_table_match(parent)
+    caption_level = _caption_level(data["caption"])
+    headers = data["headers"]
+    level_columns = [
+        index
+        for index, header in enumerate(headers)
+        if header.casefold()
+        in (
+            "requirement",
+            "requirement level",
+            "required",
+            "mandatory",
+            "m/o",
+            "mandatory/optional",
+            "mandatory / optional",
+        )
+    ]
+    applicability_columns = [
+        index
+        for index, header in enumerate(headers)
+        if any(
+            label in header.casefold()
+            for label in ("applies to", "applicability", "condition", "scope", "role")
+        )
+    ]
+    data.update(
+        {
+            "path": context.relative_path,
+            "section_path": _section_path(table, context.document),
+            "introducing_text": intro_text,
+            "parent_candidate_id": parent["candidate_id"] if parent else None,
+        }
+    )
+    results = []
+    group_label = None
+    for index, row in enumerate(data["rows"], 1):
+        # Full-width flat-table rows are group labels, not independent items.
+        if row["cells"] and row["cells"][0].get("colspan", 1) == len(row["cells"]) > 1:
+            group_label = row["cells"][0]["text"]
+            continue
+        texts = [cell["text"] for cell in row["cells"]]
+        if not any(texts):
+            continue
+        source_text = " | ".join(
+            f"{headers[column]}: {text}" if column < len(headers) else text
+            for column, text in enumerate(texts)
+        )
+        # Matches belong to row content; headers/captions aren't keyword occurrences.
+        row_text = " | ".join(
+            cell["text"] for cell in row["cells"] if not cell.get("continued")
+        )
+        matches = _matches(row_text)
+        explicit = _row_levels(headers, texts, level_columns)
+        if not (matches or explicit or inherited or caption_level):
+            continue
+        requirement = {
+            "source_text": source_text,
+            "matches": matches,
+            "match_text": row_text,
+        }
+        if explicit:
+            requirement["table_levels"] = explicit
+        elif caption_level:
+            requirement["table_levels"] = [
+                {"column": "caption", "value": caption_level}
+            ]
+        if (
+            inherited
+            and not explicit
+            and (
+                not caption_level
+                or caption_level.casefold() in ("required", "mandatory")
+            )
+        ):
+            requirement["inherited_level"] = inherited["level"]
+            requirement["inherited_source_keyword"] = inherited["source_keyword"]
+            if inherited.get("usage"):
+                requirement["inherited_usage"] = inherited["usage"]
+        line = row["line"]
+        path = data.get("data_source", context.relative_path)
+        row_context = {
+            "table_row": True,
+            "table": {
+                "caption": data["caption"],
+                "headers": headers,
+                "row_index": index,
+                "group_label": group_label,
+                "cells": row["cells"],
+                "line": data["line"],
+                "rst_path": context.relative_path,
+                "introducing_text": intro_text,
+            },
+        }
+        if parent:
+            row_context["parent_candidate_id"] = parent["candidate_id"]
+        applicability = [
+            {"column": headers[column], "value": texts[column]}
+            for column in applicability_columns
+            if texts[column]
+        ]
+        if applicability:
+            row_context["applicability"] = applicability
+        if intro_text:
+            row_context["applicability_source"] = intro_text
+        admonition = _admonition_context(table)
+        if admonition:
+            row_context["admonition"] = admonition
+        results.append(
+            {
+                "type": "requirement-candidate",
+                "candidate_id": _candidate_id(path, line, source_text),
+                "pillar": context.pillar.upper(),
+                "source": {
+                    "path": path,
+                    "document": _document_title(context.document),
+                    "section": _section_title(table, context.document),
+                    "line_start": line,
+                    "line_end": line,
+                },
+                "requirement": requirement,
+                "context": row_context,
+            }
+        )
+    data["candidate_rows"] = len(results)
+    return results, data
+
+
 def extract_file(  # pylint: disable=too-many-locals
     path: Path,
     root: Path,
     pillar: str,
 ) -> dict[str, Any]:
     """Extract candidates and audit data from one RST file."""
-
     text = path.read_text(encoding="utf-8")
+    register_table_directives()
     document = publish_doctree(
         source=text,
         source_path=str(path),
@@ -444,59 +733,66 @@ def extract_file(  # pylint: disable=too-many-locals
             "warning_stream": None,
             "raw_enabled": False,
             "file_insertion_enabled": False,
+            "geisa_source_root": str(root),
         },
     )
-
     relative_path = path.relative_to(root.parent).as_posix()
-    candidates: list[dict[str, Any]] = []
-    keyword_occurrences = 0
-    noncanonical_keywords = 0
-
+    exclusions = _exclude_sections(document, relative_path)
+    candidates = []
+    candidates_by_node = {}
     for paragraph in document.findall(nodes.paragraph):
+        if ancestor(paragraph, (nodes.table, nodes.system_message)) is not None:
+            continue
         source_text = " ".join(paragraph.astext().split())
         matches = _matches(source_text)
-
         if not matches:
             continue
-
-        keyword_occurrences += len(matches)
-        noncanonical_keywords += sum(
-            1 for match in matches if match["noncanonical_case"]
-        )
-
-        context = CandidateContext(
-            relative_path=relative_path,
-            pillar=pillar,
-            document=document,
-            paragraph=paragraph,
-        )
-        following_list = _following_list_node(paragraph)
-        should_generate_list_items = len(matches) == 1 and following_list is not None
-        candidate = _candidate(
-            context,
-            source_text,
-            matches,
-        )
+        context = CandidateContext(relative_path, pillar, document, paragraph)
+        candidate = _candidate(context, source_text, matches)
         candidates.append(candidate)
-
-        if should_generate_list_items:
+        candidates_by_node[id(paragraph)] = candidate
+        following_list = _following_list_node(paragraph)
+        if (
+            len(matches) == 1
+            and following_list is not None
+            and matches[0].get("usage") != "contextual"
+        ):
             for item in _recursive_list_items(following_list):
-                list_item_candidate = _list_item_candidate(
-                    context,
-                    item,
-                    candidate,
-                    matches[0],
-                )
-                if list_item_candidate is not None:
-                    candidates.append(list_item_candidate)
-
+                child = _list_item_candidate(context, item, candidate, matches[0])
+                if child is not None:
+                    candidates.append(child)
+    tables = []
+    for table in document.findall(nodes.table):
+        context = CandidateContext(relative_path, pillar, document, table)
+        rows, table_data = _table_candidates(table, context, candidates_by_node, root)
+        candidates.extend(rows)
+        tables.append(table_data)
+    all_matches = [
+        match
+        for candidate in candidates
+        for match in candidate["requirement"]["matches"]
+    ]
+    diagnostics = [
+        {
+            "line": message.line,
+            "level": message["level"],
+            "message": message.astext()[:500],
+        }
+        for message in document.findall(nodes.system_message)
+        if message["level"] >= 2
+    ]
     return {
         "candidates": candidates,
         "audit": {
             "path": relative_path,
             "candidate_blocks": len(candidates),
-            "keyword_occurrences": keyword_occurrences,
-            "noncanonical_keywords": noncanonical_keywords,
+            "keyword_occurrences": len(all_matches),
+            "noncanonical_keywords": sum(
+                match["noncanonical_case"] for match in all_matches
+            ),
+            "excluded_sections": exclusions,
+            "tables": tables,
+            "parser_diagnostics": diagnostics,
         },
     }
 
